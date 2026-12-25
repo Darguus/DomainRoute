@@ -16,10 +16,14 @@ export function targets(sites) {
   return domains
 }
 
-export function build({type, server, port, sites, sub}) {
+export function build({type, server, port, sites, sub, all}) {
   if (!['HTTPS', 'SOCKS5', 'PROXY'].includes(type)) throw Error('Невідомий тип проксі.')
   if (!/^\d{1,5}$/.test(port) || +port < 1 || +port > 65535) throw Error('Порт має бути від 1 до 65535.')
   const proxy = type + ' ' + hostOf(server, true) + ':' + Number(port)
+  if (all === true) {
+    const data = 'function FindProxyForURL(url, host) { return ' + JSON.stringify(proxy) + '; }'
+    return {mode:'pac_script',pacScript:{mandatory:true,data}}
+  }
   const domains = targets(sites)
   const data = [
     'function FindProxyForURL(url, host) {',

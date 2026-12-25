@@ -28,7 +28,9 @@ const matches = (state,value) => state.levelOfControl === owned &&
 
 // Persistent block survives browser restarts. Only this session may override it.
 function rule(config, allow) {
-  const condition = {requestDomains:targets(config.sites), resourceTypes:Object.values(rules.ResourceType)}
+  const condition = {resourceTypes:Object.values(rules.ResourceType)}
+  if (config.all !== true) condition.requestDomains = targets(config.sites)
+  else condition.regexFilter = '^(https?|wss?)://'
   return {id:1, priority:allow ? 2 : 1, action:{type:allow ? 'allow' : 'block'}, condition}
 }
 const gate = config => rules.updateSessionRules({removeRuleIds:[1],addRules:config ? [rule(config,true)] : []})

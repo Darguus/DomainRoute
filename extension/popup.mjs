@@ -6,6 +6,10 @@ const keys = ['type','server','port','sites']
 const form = document.querySelector('form')
 const note = el('note')
 const submit = form.querySelector('button')
+function syncScope() {
+  el('sites').disabled = el('sub').disabled = el('all').checked
+}
+el('all').onchange = syncScope
 
 function syncDevice() {
   const key = el('device').value.trim()
@@ -26,6 +30,8 @@ async function refresh(load = false) {
   if (load && config) {
     for (const key of keys) el(key).value = config[key]
     el('sub').checked = config.sub
+    el('all').checked = config.all === true
+    syncScope()
     el('device').value = config.device || ''
     syncDevice()
   }
@@ -36,7 +42,7 @@ async function refresh(load = false) {
   const open = (await chrome.declarativeNetRequest.getSessionRules()).length > 0
   const active = enabled && owned && blocked && open &&
     state.value.pacScript?.data === build(config).pacScript.data
-  el('state').textContent = active ? 'Правила активні' : blocked && !open ? 'Заблоковано' :
+  el('state').textContent = active ? (config.all ? 'Усі сайти' : 'Правила активні') : blocked && !open ? 'Заблоковано' :
     enabled || owned || blocked ? 'Перевірте правила' : locked ? 'Керування недоступне' : 'Вимкнено'
   el('off').disabled = !(enabled || owned || blocked)
   submit.disabled = locked
@@ -47,13 +53,13 @@ async function change(action) {
   note.textContent = ''
   try {
     if (action === 'enable') syncDevice()
-    const config = {sub:el('sub').checked,device:el('device').value.trim()}
+    const config = {all:el('all').checked,sub:el('sub').checked,device:el('device').value.trim()}
     for (const key of keys) config[key] = el(key).value
     if (action === 'enable') build(config)
     const result = await chrome.runtime.sendMessage({action,config})
     if (!result?.ok) throw Error(result?.error || 'Не вдалося змінити правила.')
     note.textContent = action === 'enable' ? 'Правила застосовано. Доступність сервера та IP не перевірено.' :
-      'Chrome використовує попередні налаштування мережі.'
+      'Правила знято. У профілі DomainRoute.cmd вебдоступ буде заблоковано.'
   } catch (error) { note.textContent = error.message }
   await refresh()
 }

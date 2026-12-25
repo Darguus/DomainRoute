@@ -10,6 +10,11 @@ function route(overrides = {}) {
   return vm.runInNewContext(pacScript.data + '; FindProxyForURL')
 }
 const proxy = 'HTTPS proxy.example.org:443'
+test('all-site mode has no direct fallback or domain exclusions',()=>{
+  const find = route({all:true,sites:''})
+  for (const host of ['example.com','static.other.test','198.51.100.1']) assert.equal(find('',host),proxy)
+  assert.ok(!build({...base,all:true}).pacScript.data.includes('DIRECT'))
+})
 test('domain boundaries', () => {
   const find = route()
   for (const host of ['example.com', 'EXAMPLE.COM.', 'a.b.example.org']) assert.equal(find('',host),proxy)

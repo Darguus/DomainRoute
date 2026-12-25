@@ -34,6 +34,8 @@ const origin = tlsServer()
 let pin
 let managed
 const tunnels = []
+let originConnections = 0
+origin.on('connection',()=>originConnections++)
 tls.on('request', (req,res) => res.end('tls-proxy'))
 origin.on('request', (req,res) => res.end('tls-origin'))
 tls.on('connect', (req, socket) => {
@@ -60,11 +62,12 @@ const socks = tcpServer(socket => {
     })
   })
 })
-async function start(dir) {
+const guard = readFileSync('DomainRoute.cmd','utf8').match(/^set "guard=([^"]+)"/m)[1].split(' ')
+async function start(dir,guarded=true,extension=true) {
   return chromium.launchPersistentContext(dir, {
     channel:'chromium', headless:true, chromiumSandbox:true,
-    args:['--ignore-certificate-errors-spki-list=' + pin,
-      '--disable-extensions-except=' + path, '--load-extension=' + path,
+    args:[...(guarded ? guard : []),'--ignore-certificate-errors-spki-list=' + pin,
+      ...(extension ? ['--disable-extensions-except=' + path, '--load-extension=' + path] : ['--disable-extensions']),
       '--host-resolver-rules=MAP *.test 127.0.0.1, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND']
   })
 }
@@ -82,7 +85,7 @@ async function visit(host, expected) {
   try {
     const go = page.goto(url, {timeout:8000})
     if (expected === 'blocked') {
-      await assert.rejects(go,/ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED/)
+      await assert.rejects(go,/ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED|ERR_BLOCKED_BY_CLIENT/)
       assert.ok(!hits.some(([way, name]) => way === 'direct' && name === new URL(url).host))
     } else {
       const response = await go
@@ -104,8 +107,11 @@ try {
     s.listen(0,'127.0.0.1')
     await once(s,'listening')
   }
-  ctx = await start(profile)
+  ctx = await start('',true,false)
   console.log('Chromium',ctx.browser()?.version())
+  await visit('demo.test','blocked')
+  await ctx.close()
+  ctx = await start(profile)
   let ui = await popup()
   assert.equal(await ui.locator('#state').innerText(),'Вимкнено')
   await ui.selectOption('#type','PROXY')
@@ -128,18 +134,18 @@ try {
   assert.match(await ui.locator('#note').innerText(),/Вкажіть/)
   await visit('demo.test','proxy')
   await ctx.close()
-  ctx = await start('')
+  ctx = await start('',false)
   ui = await popup()
   assert.equal(await ui.inputValue('#sites'),'')
   await visit('demo.test','direct')
   await ctx.close()
-  ctx = await start(profile)
   hits.length = 0
+  ctx = await start(profile)
   // Keep the startup assertion strict but finish independent TLS checks first.
   let startupError
   try {
     try { await visit('demo.test','proxy') } catch (error) {
-      if (!error.message.includes('ERR_BLOCKED_BY_CLIENT')) throw error
+      if (!/ERR_BLOCKED_BY_CLIENT|ERR_PROXY_CONNECTION_FAILED/.test(error.message)) throw error
       console.log('Startup blocked safely')
     }
     assert.ok(!hits.some(([way]) => way === 'direct'))
@@ -155,6 +161,11 @@ try {
   await save()
   await visit('api.demo.test','direct')
   await visit('demo.test','proxy')
+  await ui.check('#all')
+  await save()
+  await visit('unlisted.test','proxy')
+  await ui.uncheck('#all')
+  await save()
   proxy.close()
   proxy.closeAllConnections()
   await once(proxy,'close')
@@ -162,6 +173,16 @@ try {
   await visit('demo.test','blocked')
   await visit('second.test','blocked')
   await visit('other.test','direct')
+  for (let round=0;round<3;round++) {
+    await ctx.close()
+    hits.length = 0
+    ctx = await start(profile)
+    await visit('demo.test','blocked')
+    ui = await popup()
+    await ui.getByText('Правила активні',{exact:true}).waitFor({timeout:5000})
+    await visit('demo.test','blocked')
+  }
+  console.log('OK 3 cold starts with offline proxy')
   for (const [type,server,expected] of [['SOCKS5',socks,'socks'],['HTTPS',tls,'tls-proxy']]) {
     await ui.selectOption('#type',type)
     await ui.fill('#port',String(server.address().port))
@@ -177,8 +198,10 @@ try {
   await page.close()
   const store = devices(profile)
   const bundle = Buffer.concat([cert,key])
+  let approved = 0
   managed = createProxy(ipContext(bundle,'127.0.0.1'),store,async authority=>{
     assert.equal(authority,target)
+    approved++
     return {host:'127.0.0.1',port:origin.address().port}
   })
   managed.listen(0,'127.0.0.1')
@@ -204,6 +227,7 @@ try {
   assert.equal((await tunnel(other)).status,407)
   console.log('OK active tunnel revocation and 407')
   await ui.fill('#device',laptop)
+  await ui.check('#all')
   await save()
   const secure = await ctx.newPage()
   const secureResponse = await secure.goto('https://' + target + '/authenticated',{timeout:8000})
@@ -211,6 +235,33 @@ try {
   assert.equal(secureResponse.serverAddr && (await secureResponse.serverAddr()).port,port)
   console.log('OK Chrome authenticated DomainRoute tunnel')
   await secure.close()
+  const rounds = Number(process.env.STARTUP_ROUNDS || 3)
+  assert.ok(Number.isInteger(rounds) && rounds >= 1 && rounds <= 100)
+  for (let round=0;round<rounds;round++) {
+    await ctx.close()
+    const before = originConnections
+    const beforeApproved = approved
+    ctx = await start(profile)
+    const first = await ctx.newPage()
+    try {
+      const response = await first.goto('https://' + target + '/cold-' + round,{timeout:8000})
+      assert.equal((await response.serverAddr()).port,port)
+      assert.equal(await response.text(),'tls-origin')
+    } catch (error) {
+      if (!/ERR_BLOCKED_BY_CLIENT|ERR_PROXY_CONNECTION_FAILED/.test(error.message)) throw error
+    }
+    assert.ok(originConnections-before <= approved-beforeApproved,'Unexpected direct TLS connection at startup')
+    await first.close()
+    ui = await popup()
+    await ui.getByText('Усі сайти',{exact:true}).waitFor({timeout:5000})
+    const ready = await ctx.newPage()
+    const ok = await ready.goto('https://' + target + '/ready-' + round,{timeout:8000})
+    assert.equal((await ok.serverAddr()).port,port)
+    assert.equal(await ok.text(),'tls-origin')
+    await ready.close()
+    assert.ok(originConnections-before <= approved-beforeApproved,'Unexpected direct TLS connection after startup')
+    console.log('OK guarded HTTPS restart',round+1)
+  }
   const held = await tunnel(laptop)
   execFileSync(openssl,['req','-x509','-newkey','rsa:2048','-nodes','-days','2',
     '-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1',
@@ -231,7 +282,8 @@ try {
   store.revoke('laptop')
   await ui.click('#off')
   await ui.getByText('Вимкнено',{exact:true}).waitFor({timeout:3000})
-  await visit('demo.test','direct')
+  hits.length = 0
+  await visit('demo.test','blocked')
   if (startupError) throw startupError
   console.log('Passed',count,'navigation checks')
 } finally {
