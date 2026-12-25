@@ -1,0 +1,8 @@
+/foxy-review/
+/FoxyProxy*
+*.zip
+*.crx
+*.pem
+.env*
+node_modules/
+*.local.json

@@ -1,0 +1,174 @@
+import { chromium } from 'playwright'
+import { createServer } from 'node:http'
+import { createHash, X509Certificate } from 'node:crypto'
+import { createServer as tlsServer } from 'node:https'
+import { createServer as tcpServer, connect } from 'node:net'
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { resolve, join } from 'node:path'
+import { once } from 'node:events'
+import assert from 'node:assert/strict'
+
+const path = resolve('extension')
+const id = createHash('sha256').update(path, process.platform === 'win32' ? 'utf16le' : 'utf8')
+  .digest('hex').slice(0,32).replace(/./g, c => String.fromCharCode(97 + parseInt(c,16)))
+const profile = await mkdtemp(join(tmpdir(), 'domainroute-'))
+const hits = []
+function fixture(label) {
+  return createServer((req, res) => {
+    hits.push([label, req.headers.host])
+    res.writeHead(200, {'Content-Type':'text/plain','Cache-Control':'no-store','Connection':'close'})
+    res.end(label)
+  })
+}
+const direct = fixture('direct')
+const proxy = fixture('proxy')
+const tls = tlsServer()
+const origin = tlsServer()
+let pin
+const tunnels = []
+tls.on('request', (req,res) => res.end('tls-proxy'))
+origin.on('request', (req,res) => res.end('tls-origin'))
+tls.on('connect', (req, socket) => {
+  if (req.url !== 'demo.test:' + origin.address().port) return socket.destroy()
+  tunnels.push(req.url)
+  const upstream = connect(origin.address().port,'127.0.0.1', () => {
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+    socket.pipe(upstream).pipe(socket)
+  })
+  upstream.on('error', () => socket.destroy())
+  socket.on('error', () => upstream.destroy())
+})
+// A local SOCKS5 stub, never forwards traffic.
+const socks = tcpServer(socket => {
+  socket.on('error', () => {})
+  socket.once('data', greeting => {
+    if (greeting[0] !== 5) return socket.destroy()
+    socket.write(Buffer.from([5,0]))
+    socket.once('data', request => {
+      if (request[3] !== 3 || request.subarray(5,5+request[4]).toString() !== 'demo.test')
+        return socket.destroy()
+      socket.write(Buffer.from([5,0,0,1,127,0,0,1,0,0]))
+      socket.once('data', () => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nsocks'))
+    })
+  })
+})
+async function start(dir) {
+  return chromium.launchPersistentContext(dir, {
+    channel:'chromium', headless:true, chromiumSandbox:true,
+    args:['--ignore-certificate-errors-spki-list=' + pin,
+      '--disable-extensions-except=' + path, '--load-extension=' + path,
+      '--host-resolver-rules=MAP *.test 127.0.0.1, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND']
+  })
+}
+let ctx
+async function popup() {
+  const ui = await ctx.newPage()
+  await ui.goto('chrome-extension://' + id + '/popup.html')
+  await ui.locator('#state').filter({hasNotText:'Перевірка'}).waitFor({timeout:5000})
+  return ui
+}
+let count = 0
+async function visit(host, expected) {
+  const page = await ctx.newPage()
+  const url = 'http://' + host + ':' + direct.address().port + '/test-' + (++count)
+  try {
+    const go = page.goto(url, {timeout:8000})
+    if (expected === 'blocked') {
+      await assert.rejects(go,/ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED/)
+      assert.ok(!hits.some(([way, name]) => way === 'direct' && name === new URL(url).host))
+    } else {
+      const response = await go
+      assert.equal(await response.text(),expected)
+    }
+    console.log('OK', host, expected)
+  } finally { await page.close() }
+}
+try {
+  const openssl = process.env.OPENSSL || 'openssl'
+  execFileSync(openssl, ['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+    '-subj','/CN=demo.test','-addext','subjectAltName=DNS:demo.test,IP:127.0.0.1',
+    '-keyout','temp.key','-out','temp.crt'], {cwd:profile,stdio:'ignore'})
+  const cert = readFileSync(join(profile,'temp.crt'))
+  const key = readFileSync(join(profile,'temp.key'))
+  pin = createHash('sha256').update(new X509Certificate(cert).publicKey.export({type:'spki',format:'der'})).digest('base64')
+  for (const s of [tls,origin]) s.setSecureContext({key,cert})
+  for (const s of [direct,proxy,tls,origin,socks]) {
+    s.listen(0,'127.0.0.1')
+    await once(s,'listening')
+  }
+  ctx = await start(profile)
+  console.log('Chromium',ctx.browser()?.version())
+  let ui = await popup()
+  assert.equal(await ui.locator('#state').innerText(),'Вимкнено')
+  await ui.selectOption('#type','PROXY')
+  await ui.fill('#server','127.0.0.1')
+  await ui.fill('#port',String(proxy.address().port))
+  await ui.fill('#sites','demo.test, second.test')
+  async function save() {
+    await ui.click('button:first-of-type')
+    await ui.locator('#note:not(:empty)').waitFor({timeout:4000})
+    assert.match(await ui.locator('#note').innerText(),/Правила застосовано/)
+  }
+  await save()
+  await visit('demo.test','proxy')
+  await visit('api.demo.test','proxy')
+  await visit('second.test','proxy')
+  await visit('fakedemo.test','direct')
+  await visit('demo.test.other.test','direct')
+  await ui.fill('#sites','bad/path')
+  await ui.click('button:first-of-type')
+  assert.match(await ui.locator('#note').innerText(),/Вкажіть/)
+  await visit('demo.test','proxy')
+  await ctx.close()
+  ctx = await start('')
+  ui = await popup()
+  assert.equal(await ui.inputValue('#sites'),'')
+  await visit('demo.test','direct')
+  await ctx.close()
+  ctx = await start(profile)
+  hits.length = 0
+  try { await visit('demo.test','proxy') } catch (error) {
+    assert.match(error.message,/ERR_BLOCKED_BY_CLIENT/)
+    console.log('Startup blocked safely')
+  }
+  assert.ok(!hits.some(([way]) => way === 'direct'))
+  ui = await popup()
+  await ui.getByText('Правила активні',{exact:true}).waitFor({timeout:5000})
+  await visit('demo.test','proxy')
+  assert.equal(await ui.inputValue('#sites'),'demo.test, second.test')
+  await ui.uncheck('#sub')
+  await save()
+  await visit('api.demo.test','direct')
+  await visit('demo.test','proxy')
+  proxy.close()
+  proxy.closeAllConnections()
+  await once(proxy,'close')
+  hits.length = 0
+  await visit('demo.test','blocked')
+  await visit('second.test','blocked')
+  await visit('other.test','direct')
+  for (const [type,server,expected] of [['SOCKS5',socks,'socks'],['HTTPS',tls,'tls-proxy']]) {
+    await ui.selectOption('#type',type)
+    await ui.fill('#port',String(server.address().port))
+    await save()
+    await visit('demo.test',expected)
+  }
+  const page = await ctx.newPage()
+  const target = 'demo.test:' + origin.address().port
+  const response = await page.goto('https://' + target, {timeout:8000})
+  assert.equal(await response.text(),'tls-origin')
+  assert.ok(tunnels.includes(target))
+  console.log('OK HTTPS CONNECT')
+  await page.close()
+  await ui.click('#off')
+  await ui.getByText('Вимкнено',{exact:true}).waitFor({timeout:3000})
+  await visit('demo.test','direct')
+  console.log('Passed',count,'navigation checks')
+} finally {
+  for (const s of [direct,proxy,tls,origin,socks]) { s.close(); s.closeAllConnections?.() }
+  await ctx?.close()
+  await rm(profile, {recursive:true, force:true, maxRetries:5})
+}

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="uk">
+<meta charset="utf-8">
+<title>DomainRoute</title>
+<link rel="stylesheet" href="style.css">
+<header><strong>Domain<span>Route</span></strong><output id="state">Перевірка…</output></header>
+<form>
+<label>Тип проксі<select id="type"><option>HTTPS</option><option>SOCKS5</option><option value="PROXY">HTTP</option></select></label>
+<section>
+<label>Сервер<input id="server" required placeholder="proxy.example.org"></label>
+<label>Порт<input id="port" required type="number" min="1" max="65535" placeholder="443"></label>
+</section>
+<label>Домени<textarea id="sites" required rows="4" placeholder="example.com&#10;example.org"></textarea></label>
+<label class="check"><input type="checkbox" id="sub" checked> Включати всі піддомени</label>
+<p>Інші сайти йдуть напряму. Вимкнення знімає захист. Після зміни правил відкрийте сайт заново.</p>
+<button>Зберегти й увімкнути</button>
+<button type="button" id="off" disabled>Вимкнути правила</button>
+<div role="status" id="note"></div>
+</form>
+<script type="module" src="popup.mjs"></script>
+</html>

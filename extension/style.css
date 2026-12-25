@@ -1,0 +1,19 @@
+* { box-sizing:border-box }
+body { margin:0; padding:20px; width:360px; background:#101923; color:#eef5fc; font:14px/1.45 "Segoe UI",sans-serif; color-scheme:dark }
+header, section, .check { display:flex; align-items:center; gap:10px }
+header { justify-content:space-between; margin-bottom:18px }
+strong { font-size:21px; letter-spacing:-.6px }
+span, output { color:#66e3c1 }
+output { font-size:12px }
+form { display:grid; gap:12px }
+section label:last-child { width:95px }
+input:not([type=checkbox]),select,textarea,button { display:block; margin-top:5px; width:100%; font:inherit; border:1px solid #354457; border-radius:8px; padding:9px; background:#192635; color:white }
+textarea { resize:vertical }
+input { accent-color:#66e3c1 }
+p { margin:0; font-size:13px; color:#b3c4d5 }
+button { cursor:pointer; margin:0 }
+button:first-of-type { background:#66e3c1; color:#102029; font-weight:650 }
+button:disabled { opacity:.5; cursor:default }
+button:hover:enabled { filter:brightness(1.12) }
+#note:empty { display:none }
+#note { color:#ffd38c }
