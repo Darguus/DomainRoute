@@ -1,0 +1,27 @@
+[Unit]
+Description=DomainRoute HTTPS CONNECT proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=domainroute
+Group=domainroute
+ExecStart=/usr/bin/node /opt/domainroute/start.mjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_INET6
+CapabilityBoundingSet=
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

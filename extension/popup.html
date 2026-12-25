@@ -5,6 +5,8 @@
 <link rel="stylesheet" href="style.css">
 <header><strong>Domain<span>Route</span></strong><output id="state">Перевірка…</output></header>
 <form>
+<label>Ключ пристрою (необов’язково)<input id="device" type="password" autocomplete="off" placeholder="domainroute://…"></label>
+<small>Звірте сервер перед збереженням. Очистьте ключ для ручного налаштування.</small>
 <label>Тип проксі<select id="type"><option>HTTPS</option><option>SOCKS5</option><option value="PROXY">HTTP</option></select></label>
 <section>
 <label>Сервер<input id="server" required placeholder="proxy.example.org"></label>

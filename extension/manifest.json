@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
   "name": "DomainRoute",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Вибирайте домени, які Chrome відкриватиме через ваш проксі.",
-  "permissions": ["proxy", "storage", "declarativeNetRequest"],
+  "permissions": ["proxy", "storage", "declarativeNetRequest", "webRequest", "webRequestAuthProvider"],
+  "host_permissions": ["<all_urls>"],
   "background": {"service_worker": "worker.mjs", "type": "module"},
   "incognito": "not_allowed",
   "action": { "default_popup": "popup.html", "default_title": "DomainRoute" }

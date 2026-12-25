@@ -1,8 +1,25 @@
 import {build, targets} from './routes.mjs'
+import {credentials} from './device.mjs'
 
 const proxy = chrome.proxy.settings
 const rules = chrome.declarativeNetRequest
 const storage = chrome.storage.local
+storage.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'})
+const attempts = new Set()
+async function authenticate(event) {
+  if (!event.isProxy) return {}
+  const {config,enabled} = await storage.get(['config','enabled'])
+  if (!enabled || !config?.device) return {}
+  const authCredentials = credentials(event,config)
+  if (!authCredentials || attempts.has(event.requestId) ||
+      !matches(await current(),build(config))) return {cancel:true}
+  attempts.add(event.requestId)
+  setTimeout(()=>attempts.delete(event.requestId),60000)
+  return {authCredentials}
+}
+chrome.webRequest.onAuthRequired.addListener((event,reply)=>{
+  authenticate(event).then(reply,()=>reply({cancel:true}))
+},{urls:['<all_urls>']},['asyncBlocking'])
 const owned = 'controlled_by_this_extension'
 const current = () => proxy.get({incognito:false})
 const matches = (state,value) => state.levelOfControl === owned &&

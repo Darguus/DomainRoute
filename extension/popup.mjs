@@ -1,4 +1,5 @@
 import {build} from './routes.mjs'
+import {parseDevice} from './device.mjs'
 
 const el = id => document.getElementById(id)
 const keys = ['type','server','port','sites']
@@ -6,11 +7,27 @@ const form = document.querySelector('form')
 const note = el('note')
 const submit = form.querySelector('button')
 
+function syncDevice() {
+  const key = el('device').value.trim()
+  for (const id of ['type','server','port']) el(id).disabled = !!key
+  if (!key) return
+  const d = parseDevice(key)
+  el('type').value = 'HTTPS'
+  el('server').value = d.server
+  el('port').value = d.port
+}
+el('device').oninput = () => {
+  try { syncDevice(); note.textContent = '' }
+  catch (error) { note.textContent = error.message }
+}
+
 async function refresh(load = false) {
   const {config,enabled} = await chrome.storage.local.get(['config','enabled'])
   if (load && config) {
     for (const key of keys) el(key).value = config[key]
     el('sub').checked = config.sub
+    el('device').value = config.device || ''
+    syncDevice()
   }
   const state = await chrome.proxy.settings.get({incognito:false})
   const owned = state.levelOfControl === 'controlled_by_this_extension'
@@ -29,7 +46,8 @@ async function change(action) {
   submit.disabled = el('off').disabled = true
   note.textContent = ''
   try {
-    const config = {sub:el('sub').checked}
+    if (action === 'enable') syncDevice()
+    const config = {sub:el('sub').checked,device:el('device').value.trim()}
     for (const key of keys) config[key] = el(key).value
     if (action === 'enable') build(config)
     const result = await chrome.runtime.sendMessage({action,config})

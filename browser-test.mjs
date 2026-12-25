@@ -1,4 +1,7 @@
 import { chromium } from 'playwright'
+import { devices } from './server/devices.mjs'
+import { createProxy } from './server/proxy.mjs'
+import { connect as tlsConnect } from 'node:tls'
 import { createServer } from 'node:http'
 import { createHash, X509Certificate } from 'node:crypto'
 import { createServer as tlsServer } from 'node:https'
@@ -28,6 +31,7 @@ const proxy = fixture('proxy')
 const tls = tlsServer()
 const origin = tlsServer()
 let pin
+let managed
 const tunnels = []
 tls.on('request', (req,res) => res.end('tls-proxy'))
 origin.on('request', (req,res) => res.end('tls-origin'))
@@ -163,11 +167,48 @@ try {
   assert.ok(tunnels.includes(target))
   console.log('OK HTTPS CONNECT')
   await page.close()
+  const store = devices(profile)
+  managed = createProxy({cert,key},store,async authority=>{
+    assert.equal(authority,target)
+    return {host:'127.0.0.1',port:origin.address().port}
+  })
+  managed.listen(0,'127.0.0.1')
+  await once(managed,'listening')
+  const port = managed.address().port
+  const laptop = store.add('laptop','127.0.0.1',port)
+  const other = store.add('other','127.0.0.1',port)
+  async function tunnel(device) {
+    const socket = tlsConnect({host:'127.0.0.1',port,ca:cert})
+    socket.setTimeout(6000,()=>socket.destroy())
+    await once(socket,'secureConnect')
+    const auth = device ? 'Proxy-Authorization: Basic ' + Buffer.from(device.split('/').slice(-2).join(':')).toString('base64') + '\r\n' : ''
+    socket.write('CONNECT '+target+' HTTP/1.1\r\nHost: '+target+'\r\n'+auth+'\r\n')
+    const [reply] = await once(socket,'data')
+    return {socket,status:Number(reply.toString().split(' ')[1])}
+  }
+  assert.equal((await tunnel()).status,407)
+  const active = await tunnel(other)
+  assert.equal(active.status,200)
+  const closed = once(active.socket,'close',{signal:AbortSignal.timeout(4500)})
+  store.revoke('other')
+  await closed
+  assert.equal((await tunnel(other)).status,407)
+  console.log('OK active tunnel revocation and 407')
+  await ui.fill('#device',laptop)
+  await save()
+  const secure = await ctx.newPage()
+  const secureResponse = await secure.goto('https://' + target + '/authenticated',{timeout:8000})
+  assert.equal(await secureResponse.text(),'tls-origin')
+  assert.equal(secureResponse.serverAddr && (await secureResponse.serverAddr()).port,port)
+  console.log('OK Chrome authenticated DomainRoute tunnel')
+  await secure.close()
+  store.revoke('laptop')
   await ui.click('#off')
   await ui.getByText('Вимкнено',{exact:true}).waitFor({timeout:3000})
   await visit('demo.test','direct')
   console.log('Passed',count,'navigation checks')
 } finally {
+  managed?.close()
   for (const s of [direct,proxy,tls,origin,socks]) { s.close(); s.closeAllConnections?.() }
   await ctx?.close()
   await rm(profile, {recursive:true, force:true, maxRetries:5})

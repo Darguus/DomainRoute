@@ -3,6 +3,9 @@
 *.zip
 *.crx
 *.pem
+*.key
+*.crt
+*.sha256
 .env*
 node_modules/
 *.local.json
