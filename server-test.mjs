@@ -6,6 +6,20 @@ import {join} from 'node:path'
 import {devices} from './server/devices.mjs'
 import {destination} from './server/proxy.mjs'
 import {parseDevice,credentials} from './extension/device.mjs'
+import {endpoint} from './server/endpoint.mjs'
+
+test('IPv4 selection rejects ambiguous networks and nonpublic addresses',()=>{
+  const net = {eth0:[{address:'10.1.0.1'},{address:'1.1.1.1'},{address:'::1'}]}
+  assert.equal(endpoint('auto',net),'1.1.1.1')
+  net.eth0.push({address:'8.8.8.8'})
+  assert.throws(()=>endpoint('auto',net))
+  assert.throws(()=>endpoint('auto',{}))
+  assert.equal(endpoint('8.8.8.8',net),'8.8.8.8')
+  assert.equal(endpoint('proxy.example.org',net),'proxy.example.org')
+  for (const s of ['999.1.1.1','127.0.0.1','169.254.169.254','10.0.0.1','::1','a..org','1.1.1.1:443'])
+    assert.throws(()=>endpoint(s,{}))
+  assert.equal(parseDevice('domainroute://8.8.8.8:8443/pc/'+'x'.repeat(43)).server,'8.8.8.8')
+})
 
 test('independent devices, duplicate protection, rotation and revocation',t=>{
   const dir = mkdtempSync(join(tmpdir(),'domainroute-keys-'))

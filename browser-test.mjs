@@ -1,6 +1,7 @@
 import { chromium } from 'playwright'
 import { devices } from './server/devices.mjs'
 import { createProxy } from './server/proxy.mjs'
+import { ipContext, refresh } from './server/certificate.mjs'
 import { connect as tlsConnect } from 'node:tls'
 import { createServer } from 'node:http'
 import { createHash, X509Certificate } from 'node:crypto'
@@ -134,11 +135,18 @@ try {
   await ctx.close()
   ctx = await start(profile)
   hits.length = 0
-  try { await visit('demo.test','proxy') } catch (error) {
-    assert.match(error.message,/ERR_BLOCKED_BY_CLIENT/)
-    console.log('Startup blocked safely')
+  // Keep the startup assertion strict but finish independent TLS checks first.
+  let startupError
+  try {
+    try { await visit('demo.test','proxy') } catch (error) {
+      if (!error.message.includes('ERR_BLOCKED_BY_CLIENT')) throw error
+      console.log('Startup blocked safely')
+    }
+    assert.ok(!hits.some(([way]) => way === 'direct'))
+  } catch (error) {
+    startupError = error
+    console.error('FAIL first navigation after browser restart:',error.message)
   }
-  assert.ok(!hits.some(([way]) => way === 'direct'))
   ui = await popup()
   await ui.getByText('Правила активні',{exact:true}).waitFor({timeout:5000})
   await visit('demo.test','proxy')
@@ -168,7 +176,8 @@ try {
   console.log('OK HTTPS CONNECT')
   await page.close()
   const store = devices(profile)
-  managed = createProxy({cert,key},store,async authority=>{
+  const bundle = Buffer.concat([cert,key])
+  managed = createProxy(ipContext(bundle,'127.0.0.1'),store,async authority=>{
     assert.equal(authority,target)
     return {host:'127.0.0.1',port:origin.address().port}
   })
@@ -177,8 +186,8 @@ try {
   const port = managed.address().port
   const laptop = store.add('laptop','127.0.0.1',port)
   const other = store.add('other','127.0.0.1',port)
-  async function tunnel(device) {
-    const socket = tlsConnect({host:'127.0.0.1',port,ca:cert})
+  async function tunnel(device,ca=cert) {
+    const socket = tlsConnect({host:'127.0.0.1',port,ca})
     socket.setTimeout(6000,()=>socket.destroy())
     await once(socket,'secureConnect')
     const auth = device ? 'Proxy-Authorization: Basic ' + Buffer.from(device.split('/').slice(-2).join(':')).toString('base64') + '\r\n' : ''
@@ -202,10 +211,28 @@ try {
   assert.equal(secureResponse.serverAddr && (await secureResponse.serverAddr()).port,port)
   console.log('OK Chrome authenticated DomainRoute tunnel')
   await secure.close()
+  const held = await tunnel(laptop)
+  execFileSync(openssl,['req','-x509','-newkey','rsa:2048','-nodes','-days','2',
+    '-subj','/CN=127.0.0.1','-addext','subjectAltName=IP:127.0.0.1',
+    '-keyout','renew.key','-out','renew.crt'],{cwd:profile,stdio:'ignore'})
+  const nextCert = readFileSync(join(profile,'renew.crt'))
+  const next = Buffer.concat([nextCert,readFileSync(join(profile,'renew.key'))])
+  assert.throws(()=>refresh(managed,bundle,next,'127.0.0.2'))
+  assert.throws(()=>refresh(managed,bundle,Buffer.concat([nextCert,key]),'127.0.0.1'))
+  assert.equal((await tunnel()).status,407)
+  assert.equal(refresh(managed,bundle,next,'127.0.0.1'),next)
+  const renewed = await tunnel(laptop,nextCert)
+  assert.equal(renewed.status,200)
+  assert.equal(renewed.socket.getPeerCertificate().fingerprint256,new X509Certificate(nextCert).fingerprint256)
+  assert.equal(held.socket.destroyed,false)
+  held.socket.destroy()
+  renewed.socket.destroy()
+  console.log('OK IP certificate rotation, rejected mismatched IP/key, active tunnel retained')
   store.revoke('laptop')
   await ui.click('#off')
   await ui.getByText('Вимкнено',{exact:true}).waitFor({timeout:3000})
   await visit('demo.test','direct')
+  if (startupError) throw startupError
   console.log('Passed',count,'navigation checks')
 } finally {
   managed?.close()

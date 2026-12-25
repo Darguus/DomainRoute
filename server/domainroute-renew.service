@@ -1,0 +1,10 @@
+[Unit]
+Description=Renew and deploy the DomainRoute IP certificate
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/domainroute/ip-renew.sh
+UMask=0077
+TimeoutStartSec=30min

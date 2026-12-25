@@ -10,11 +10,12 @@ for (const range of ['0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8',
   const [address,bits] = range.split('/')
   reserved.addSubnet(address,Number(bits))
 }
+export const publicIPv4 = ip => isIPv4(ip) && !reserved.check(ip)
 export async function destination(authority, lookup=resolve4) {
   const m = /^([a-z0-9-]+(?:\.[a-z0-9-]+)+):443$/i.exec(authority)
   if (!m || m[1].length > 253 || !/[a-z]/i.test(m[1].split('.').at(-1))) throw Error('Denied')
   const addresses = await lookup(m[1] + '.')
-  if (!addresses.length || addresses.some(ip=>!isIPv4(ip) || reserved.check(ip))) throw Error('Denied')
+  if (!addresses.length || addresses.some(ip=>!publicIPv4(ip))) throw Error('Denied')
   return {host:addresses[0],port:443}
 }
 
